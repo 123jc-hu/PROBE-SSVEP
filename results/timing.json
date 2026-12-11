@@ -1,0 +1,23 @@
+{
+  "threads": 1,
+  "repeats": 3,
+  "condition": "Benchmark, high split, 0.5-s window, subject 1, first presentation order, 31 source subjects",
+  "offline_s": {
+    "probe": 0.8606178150512278,
+    "pilot": 0.2906288999947719,
+    "ttcca": 0.00807281001470983,
+    "ottcca": 0.00807281001470983,
+    "cssft": 89.03355581703363
+  },
+  "per_decision_ms": {
+    "fbcca": 2.6895264665654395,
+    "oacca": 2.1114335667031505,
+    "oaeca": 5.564959154192668,
+    "otdca": 49.59008110842357,
+    "ttcca": 0.20354187096624324,
+    "ottcca": 1.0271038375018786,
+    "cssft": 2.771988591606108,
+    "pilot": 22.210465250100242,
+    "probe": 6.0144313249717625
+  }
+}
