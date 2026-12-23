@@ -12,7 +12,7 @@ from probe.bta import BTA
 from probe.datasets import NAMES, SPECS, Dataset, folds, presentation_order, window_subbands
 from probe.fbcca import band_weights
 from probe.mls import MLS, fuse
-from probe.prior import H, fit_prior, harmonic_basis, kernel_gains, design_matrix, project, templates
+from probe.prior import H, fit_prior, harmonic_basis, project
 from probe.protocol import command_split, itr
 
 N = 125
@@ -70,12 +70,6 @@ def test_windows_do_not_use_later_samples():
         changed = x.copy()
         changed[..., end:] += 100
         assert np.array_equal(window_subbands(name, x, 0.5), window_subbands(name, changed, 0.5)), name
-
-
-def test_gains_reproduce_kernel_templates():
-    r = np.random.default_rng(3).standard_normal((5, 900))
-    direct = (design_matrix(DS.freqs, DS.phases, N) @ r.T).reshape(12, N, 5).transpose(0, 2, 1)
-    assert np.allclose(direct, templates(kernel_gains(r, DS.freqs), DS.freqs, DS.phases, N), atol=1e-4)
 
 
 def test_mls_is_the_gaussian_marginal_likelihood():

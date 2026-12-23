@@ -55,7 +55,7 @@ if __name__ == "__main__":
     online = dict(fbcca=lambda: fbcca_scores(x, f), oacca=lambda: oacca.oacca_scores(oacca.prepare(x, f, p), o),
                   oaeca=lambda: oaeca.oaeca_scores(prepare(), o), otdca=lambda: online_ls_scores("otdca", x[o], f, p, np.random.default_rng(0)),
                   ttcca=lambda: ttcca_scores(wide[s], f, seen, templates), ottcca=lambda: ottcca_predictions(wide[s], f, seen, templates, len(train), o),
-                  cssft=lambda: cssft_scores(x, f, seen, filters), pilot=lambda: pilot_scores(prepare(), x, fbcca_scores(x, f), o, model, f, p, seen), probe=probe)
+                  cssft=lambda: cssft_scores(x, f, seen, filters), pilot=lambda: pilot_scores(prepare(), x, fbcca_scores(x, f), o, model, f, p), probe=probe)
     per_decision = {k: 1000 * timed(fn)[0] / len(o) for k, fn in online.items()}
     out = dict(threads=1, repeats=REPEATS, condition="Benchmark, high split, 0.5-s window, subject 1, first presentation order, 31 source subjects",
                offline_s=offline, per_decision_ms=per_decision)

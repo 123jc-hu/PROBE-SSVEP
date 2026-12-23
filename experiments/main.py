@@ -40,7 +40,7 @@ def job(name, window, i):
                 bo = oaeca.oaeca_scores(trials, o, coefficients=bta)[0]
                 start, learned = mls.start[o], mls.learn(bo, o)
                 mean, var = mls.posterior(mls.gains[o], mls.accepted(bo, o))
-                scores = dict(dec, pilot=pilot_scores(trials, x, fb, o, pilots[b], f, p, prior.seen), mls=start, oaeca_bta=bo,
+                scores = dict(dec, pilot=pilot_scores(trials, x, fb, o, pilots[b], f, p), mls=start, oaeca_bta=bo,
                               probe=fuse(bo, learned), probe_fixed=fuse(bo, start),
                               probe_decreasing=fuse(bo, learned, decreasing_weight(len(o), len(f))),
                               probe_own=fuse(bo, mls.learn(bo, o, shared=False)), probe_true_labels=fuse(bo, mls.learn(bo, o, labels=ds.y[o])),

@@ -17,7 +17,7 @@ import numpy as np
 from probe.datasets import ROOT, SPECS, load
 from probe.fbcca import band_weights, fbcca_scores
 from probe.mls import MLS
-from probe.prior import H, extrapolate, fit_prior, fit_response, harmonic_basis, kernel_gains, phase_fit, phase_lines, project, templates
+from probe.prior import H, extrapolate, fit_prior, harmonic_basis, phase_fit, phase_lines, population_gains, project, templates
 from probe.protocol import SPLITS, command_split
 
 SHIFT = 0.004                                                # s
@@ -42,7 +42,7 @@ def deviation(phase, ref):
 
 
 def align(g, ref, seen):
-    """The spatial filter and the kernel may flip sign together: per sub-band, to the sign of ref at the seen commands."""
+    """The spatial filter and the gains may flip sign together: per sub-band, to the sign of ref at the seen commands."""
     sign = np.sign((g[:, :, seen] * np.conj(ref[:, :, seen])).real.sum((1, 2)))
     return g * sign[:, None, None], sign
 
@@ -65,12 +65,11 @@ def phase(name, split, i):
     ds = DATA[name, MAIN]
     (train, test), f, p = ds.folds[i], ds.freqs, ds.phases
     every, (new, seen, _) = np.arange(len(f)), command_split(f, split)
-    w_ref, r_ref = fit_response(ds, train, every)
-    w, r = fit_response(ds, train, seen)
-    ref = kernel_gains(r_ref, f)
-    g, sign = align(kernel_gains(r, f), ref, seen)
+    w_ref, ref = population_gains(ds, train, every)[:2]
+    w, g = population_gains(ds, train, seen)[:2]
+    g, sign = align(g, ref, seen)
     perm = np.random.default_rng(i).permutation(train)
-    half = [kernel_gains(fit_response(ds, sorted(int(s) for s in q), every)[1], f) for q in (perm[:len(perm) // 2], perm[len(perm) // 2:])]
+    half = [population_gains(ds, sorted(int(s) for s in q), every)[1] for q in (perm[:len(perm) // 2], perm[len(perm) // 2:])]
     half[1] = align(half[1], half[0], seen)[0]
     line, shared = phase_lines(g, f, seen), shared_lines(g, f, seen)
     dev = dict(extrapolated=deviation(line, ref)[0][:, new], shared_latency=deviation(shared, ref)[0][:, new],

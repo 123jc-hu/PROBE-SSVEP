@@ -8,7 +8,7 @@ When the command set of an SSVEP brain–computer interface is extended beyond t
 
 | Module | When | What it does | File |
 |---|---|---|---|
-| **UPE**, uncertainty-aware prior extrapolation | offline, other users' data | Gaussian population prior on the harmonic response to every command; its variance at the new commands comes from pseudo-extrapolation within the recorded band | `probe/prior.py` |
+| **UPE**, uncertainty-aware prior extrapolation | offline, other users' data | Gaussian population prior on the harmonic response to every command; its mean is the average harmonic gain of the other users at the seen commands and a straight line in frequency beyond them, and its variance at the new commands comes from pseudo-extrapolation within the recorded band | `probe/prior.py` |
 | **BTA**, Bayesian template adaptation | online, unlabeled | puts this prior on the template coefficients of the host decoder OAECA | `probe/bta.py` |
 | **MLS**, marginal-likelihood scoring | online, from the first trial | scores every command by the marginal likelihood of the trial under the prior and learns the deviation of the user, partly shared by all commands, from the unlabeled trials of the session; the standardized scores are added to those of the host | `probe/mls.py` |
 

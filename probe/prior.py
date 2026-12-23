@@ -1,20 +1,20 @@
 """UPE: uncertainty-aware prior extrapolation (Sections 4.1 and 4.2).
 
 A population prior over the harmonic response to every command, fitted to trials of the seen commands of the source
-subjects. Array axes: K sub-bands, H harmonics, F commands.
+subjects. Its mean is the average gain of the source subjects at the seen commands and a straight line in frequency
+elsewhere. Array axes: K sub-bands, H harmonics, F commands.
 """
 
 from typing import NamedTuple
 
 import numpy as np
-from scipy.linalg import cho_factor, cho_solve
+from scipy.linalg import eigh
 
 from .datasets import SPECS
 from .preprocess import FS
 from .protocol import command_split
 
 H = 5                       # harmonics
-L = 90                      # length of the impulse response (samples)
 LATENCY = 0.14              # time of the first sample after stimulus onset (s)
 
 
@@ -31,21 +31,7 @@ class Prior(NamedTuple):
     own: np.ndarray         # (K, H, F) sigma2_xi, variance of the deviation of each command; |rho|^2 sigma2_delta + sigma2_xi = sigma2_Delta
 
 
-# ------------------------------------------------------------------ response model, Eqs. (2) and (3)
-def design_matrix(freqs, phases, n):
-    """U_c of all commands stacked, (F * n, 2H * L). Before the window the stimulus is continued, not zero-padded."""
-    t = LATENCY + (np.arange(n + L - 1) - (L - 1)) / FS
-    u = np.stack([np.concatenate([[np.sin(h * a), np.cos(h * a)] for h in range(1, H + 1)])
-                  for a in (2 * np.pi * f * t + p for f, p in zip(freqs, phases))]).astype(np.float32).astype(np.float64)
-    windows = np.lib.stride_tricks.sliding_window_view(u, L, axis=-1)
-    return windows.transpose(0, 2, 1, 3).reshape(len(freqs) * n, -1)
-
-
-def ridge_factor(design):
-    gram = design.T @ design
-    return cho_factor(gram + 1e-3 * gram.diagonal().mean() * np.eye(len(gram)))
-
-
+# ------------------------------------------------------------------ prior mean, Section 4.1
 def block_means(x, y, commands, blocks):
     """Trials x (..., trials, K, C, T) of `commands` averaged over blocks -> (..., commands, K, C, T)."""
     keep = np.flatnonzero(np.isin(y, commands))
@@ -54,33 +40,20 @@ def block_means(x, y, commands, blocks):
     return x.reshape(*x.shape[:-4], blocks, len(commands), *x.shape[-3:]).mean(-5, dtype=np.float64)
 
 
-def fit_response(ds, subjects, commands):
-    """Spatial filter w (K, C) and impulse response r (K, 2H * L) by alternating least squares, Eq. (3)."""
+def spatial_filter(ds, subjects, commands):
+    """w (K, C): per sub-band, the generalized eigenvector that maximizes the power of the stimulus harmonics in the
+    average response of the source subjects, relative to the power of their block-averaged trials."""
     means = block_means(ds.x[subjects], ds.y, commands, SPECS[ds.name].blocks)          # (S, F, K, C, T)
-    k, c, n = means.shape[2:]
-    design = design_matrix(ds.freqs[commands], ds.phases[commands], n)
-    ridge = ridge_factor(design)
-    eeg = means.mean(0).transpose(0, 3, 1, 2).reshape(-1, k * c)                        # the design is common to all subjects
-    cross = (design.T @ eeg).reshape(-1, k, c).transpose(1, 2, 0)
+    average, n, c = means.mean(0), means.shape[-1], means.shape[3]
+    harmonic = 0
+    for a, command in zip(average, commands):
+        phi = harmonic_basis(ds.freqs[command], ds.phases[command], n)
+        a = a @ phi                                                                     # (K, C, 2H)
+        harmonic = harmonic + a @ np.linalg.solve(phi.T @ phi, a.swapaxes(1, 2))
     cov = np.einsum("sfkct,sfkdt->kcd", means, means) / len(subjects)
     cov += (1e-6 * cov.diagonal(axis1=-2, axis2=-1).mean(-1))[:, None, None] * np.eye(c)
-    w = np.zeros((k, c))
-    w[:, 7] = 1                                                                         # the eighth channel: Oz with 9 channels, another occipital electrode with 8
-    for _ in range(30):
-        r = cho_solve(ridge, np.einsum("kcl,kc->lk", cross, w)).T
-        w = np.linalg.solve(cov, np.einsum("kcl,kl->kc", cross, r)[..., None])[..., 0]
-        w /= np.linalg.norm(w, axis=-1, keepdims=True)
-    return w, r
-
-
-# ------------------------------------------------------------------ harmonic gains, Eq. (4)
-def kernel_gains(r, freqs):
-    """(K, H, F): harmonic h of the template is Re{G exp(i h (2 pi f t + phi))}."""
-    kernel = r.reshape(len(r), H, 2, L)
-    lag = (L - 1 - np.arange(L)) / FS
-    h = np.arange(1, H + 1)
-    phase = np.exp(-1j * 2 * np.pi * h[:, None, None] * freqs[None, :, None] * lag[None, None, :])
-    return np.einsum("khl,hfl->khf", kernel[:, :, 1] - 1j * kernel[:, :, 0], phase)
+    w = np.stack([eigh(h, v)[1][:, -1] for h, v in zip(harmonic, cov)])
+    return w / np.linalg.norm(w, axis=-1, keepdims=True)
 
 
 def phase_fit(z, freqs):
@@ -110,12 +83,20 @@ def extrapolate(g, freqs, fitted):
     return out
 
 
-def mean_gains(r, freqs, fitted):
-    """Gains of the kernel at the fitted commands and their extrapolation at all others."""
-    g = kernel_gains(r, freqs)
-    outside = np.setdiff1d(np.arange(len(freqs)), fitted)
-    g[:, :, outside] = extrapolate(g, freqs, fitted)[:, :, outside]
-    return g
+def population_gains(ds, subjects, fitted):
+    """Spatial filter, prior mean G0 (K, H, F) and single-trial gains of the source subjects (S, blocks, F, K, H).
+
+    G0 is the average gain of the source subjects at the `fitted` commands and its extrapolation at all others; only
+    trials of the fitted commands enter it.
+    """
+    f, p, blocks = ds.freqs, ds.phases, SPECS[ds.name].blocks
+    w = spatial_filter(ds, subjects, fitted)
+    single = np.stack([trial_gains(project(ds.x[s], w), f[ds.y], p[ds.y]).reshape(blocks, len(f), len(w), H) for s in subjects])
+    g = np.zeros((len(w), H, len(f)), complex)
+    g[:, :, fitted] = single[:, :, fitted].mean((0, 1)).transpose(1, 2, 0)
+    outside = np.setdiff1d(np.arange(len(f)), fitted)
+    g[:, :, outside] = extrapolate(g, f, fitted)[:, :, outside]
+    return w, g, single
 
 
 def templates(g, freqs, phases, n):
@@ -151,32 +132,22 @@ def trial_gains(e, freqs, phases):
 
 
 # ------------------------------------------------------------------ variances, Sections 4.2 and 4.4
-def moments(ds, subjects, w, g, fitted, commands):
-    """Method of moments on the source subjects.
-
-    The gains g are first rescaled by one real factor per sub-band, fitted at the `fitted` commands. Returns the
-    rescaled gains, sigma2_n and sigma2_Delta (K, H), both estimated at `commands`, the block means of the single-trial
-    gains of every subject (S, F, K, H) and the factors.
-    """
-    f, p, blocks = ds.freqs, ds.phases, SPECS[ds.name].blocks
-    single = np.stack([trial_gains(project(ds.x[s], w), f[ds.y], p[ds.y]).reshape(blocks, len(f), *g.shape[:2]) for s in subjects])
-    mean = single.mean(1)                                                               # (S, F, K, H)
-    ref = g.transpose(2, 0, 1)
-    scale = (np.conj(ref[fitted]) * mean[:, fitted]).real.sum((0, 1, 3)) / (len(subjects) * (np.abs(ref[fitted]) ** 2).sum((0, 2)))
-    ref = scale[:, None] * ref
+def moments(single, g, commands):
+    """Method of moments on the source subjects: sigma2_n and sigma2_Delta (K, H), both estimated at `commands`, and the
+    block means of the single-trial gains of every subject (S, F, K, H)."""
+    blocks, mean, ref = single.shape[1], single.mean(1), g.transpose(2, 0, 1)
     noise = ((np.abs(single[:, :, commands] - mean[:, None, commands]) ** 2).sum(1) / (blocks - 1)).mean((0, 1))
     var = np.maximum((np.abs(mean[:, commands] - ref[commands]) ** 2).mean((0, 1)) - noise / blocks, 0)
-    return scale[:, None, None] * g, noise, var, mean, scale
+    return noise, var, mean
 
 
-def mean_phase(r, freqs, fitted, scale):
-    """theta (K, H, F): phase of the kernel gains at the fitted commands and of their straight line elsewhere, plus pi
-    where the factor of `moments` is negative; defined also where the extrapolated magnitude is zero."""
-    g = kernel_gains(r, freqs)
+def mean_phase(g, freqs, fitted):
+    """theta (K, H, F): phase of the mean at the fitted commands and of its straight line elsewhere; defined also where
+    the extrapolated magnitude is zero."""
     out = np.angle(g)
     rest = np.setdiff1d(np.arange(len(freqs)), fitted)
     out[:, :, rest] = phase_lines(g, freqs, fitted)[:, :, rest]
-    return out + np.pi * (scale < 0)[:, None, None]
+    return out
 
 
 def deviations(subject_means, g, phase, commands):
@@ -195,16 +166,16 @@ def fit_prior(ds, subjects, side):
     """The prior of PROBE for one split. Only trials of the seen commands of the source `subjects` are used."""
     f = ds.freqs
     new, seen, held_out = command_split(f, side)
-    w, r = fit_response(ds, subjects, seen)
-    mean, noise, var_seen, gains, scale = moments(ds, subjects, w, mean_gains(r, f, seen), seen, seen)
-    phase = mean_phase(r, f, seen, scale)
+    w, mean, single = population_gains(ds, subjects, seen)
+    noise, var_seen, gains = moments(single, mean, seen)
+    phase = mean_phase(mean, f, seen)
     shared = np.clip(shared_variance(deviations(gains, mean, phase, seen)), 0, var_seen)
     # Pseudo-extrapolation: refit without the seen commands next to the new ones and measure the deviation there.
     rest = np.setdiff1d(seen, held_out)
-    w2, r2 = fit_response(ds, subjects, rest)
-    mean2, _, var_new, gains2, scale2 = moments(ds, subjects, w2, mean_gains(r2, f, rest), rest, held_out)
+    _, mean2, single2 = population_gains(ds, subjects, rest)
+    _, var_new, gains2 = moments(single2, mean2, held_out)
     # Transfer of the shared deviation to the held-out commands, rho = E[u_held conj(u_rest)] / sigma2_delta of the refit.
-    phase2 = mean_phase(r2, f, rest, scale2)
+    phase2 = mean_phase(mean2, f, rest)
     u_rest, u_held = (deviations(gains2, mean2, phase2, c) for c in (rest, held_out))
     t2 = shared_variance(u_rest)
     rho = np.where(t2 > 0, (u_held.mean(1) * np.conj(u_rest.mean(1))).mean(0) / np.where(t2 > 0, t2, 1), 0)
